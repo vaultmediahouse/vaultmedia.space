@@ -5,7 +5,7 @@ import { redirect } from "next/navigation";
 import { and, eq, ne } from "drizzle-orm";
 import { db, schema } from "@/db";
 import { requireAdmin, hashPassword, destroyAllSessionsFor, passwordProblems } from "@/lib/auth";
-import { tempPassword } from "@/lib/crypto";
+import { randomToken, sha256, tempPassword } from "@/lib/crypto";
 import { audit } from "@/lib/audit";
 import { fail, int, ok, str, type ActionState } from "@/lib/action";
 import { rupeesToPaise } from "@/lib/money";
@@ -89,6 +89,36 @@ export async function setClientActiveAction(_: ActionState, fd: FormData): Promi
   await audit({ userId: admin.id, clientId: id, entity: "client", entityId: id, action: active ? "activate" : "deactivate" });
   revalidatePath(`/admin/clients/${id}`);
   return ok(active ? "Client activated." : "Client deactivated; their users are signed out.");
+}
+
+/**
+ * Lead webhook key (D-023): create or replace the client's key. The key is shown once, here;
+ * only its sha256 is stored. The previous key stops working immediately.
+ */
+export async function rotateWebhookKeyAction(_: ActionState, fd: FormData): Promise<ActionState> {
+  const admin = await requireAdmin();
+  const id = str(fd, "clientId");
+  const off = str(fd, "op") === "off";
+  const client = await db.query.clients.findFirst({ where: eq(schema.clients.id, id) });
+  if (!client) return fail("Client not found.");
+  if (off) {
+    await db.update(schema.clients).set({ leadWebhookKeyHash: null, leadWebhookKeyCreatedAt: null }).where(eq(schema.clients.id, id));
+    await audit({ userId: admin.id, clientId: id, entity: "client", entityId: id, action: "webhook_key_removed" });
+    revalidatePath(`/admin/clients/${id}`);
+    return ok("Webhook turned off. Calls with the old key are refused.");
+  }
+  const key = `vmhk_${randomToken(32)}`;
+  await db.update(schema.clients).set({ leadWebhookKeyHash: sha256(key), leadWebhookKeyCreatedAt: new Date() }).where(eq(schema.clients.id, id));
+  await audit({ userId: admin.id, clientId: id, entity: "client", entityId: id, action: client.leadWebhookKeyHash ? "webhook_key_rotated" : "webhook_key_created" });
+  revalidatePath(`/admin/clients/${id}`);
+  return ok("New key made. Copy it into the form tool now; it is shown only once. Any older key has stopped working.", {
+    copy: [
+      `Lead webhook for ${client.company}`,
+      ``,
+      `URL (POST, JSON body): ${appUrl()}/api/leads/webhook/${id}`,
+      `Header: X-Webhook-Key: ${key}`,
+    ].join("\n"),
+  });
 }
 
 export async function updateRateCardAction(_: ActionState, fd: FormData): Promise<ActionState> {

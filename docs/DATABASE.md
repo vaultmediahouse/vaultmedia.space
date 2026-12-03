@@ -6,10 +6,11 @@ PostgreSQL. Schema source of truth: `src/db/schema.ts`. Migrations: `drizzle/` (
 
 | Table | Purpose | Notable columns |
 | --- | --- | --- |
-| `clients` | Client companies | `require_docs_before_work` (block new work until Contract + SOW accepted), `active` |
-| `users` | Admin and client logins | `role` admin/client, `username` unique, `password_hash` (bcrypt), `must_change_password`, `client_id` (null for admin) |
+| `clients` | Client companies | `require_docs_before_work` (block new work until Contract + SOW accepted), `active`, `lead_webhook_key_hash` (sha256 of the per-client webhook key; null = webhook off) + `lead_webhook_key_created_at` (D-023) |
+| `users` | Admin and client logins | `role` admin/client, `username` unique, `password_hash` (bcrypt), `must_change_password`, `client_id` (null for admin); two-step sign-in (D-023): `totp_secret` (AES-GCM encrypted with a key from `APP_SECRET`), `totp_enabled_at` (null = off / setup not confirmed), `totp_last_step` (blocks code reuse), `totp_recovery_hashes` (sha256 of unused recovery codes) |
 | `sessions` | Server-side sessions | `token_hash` (sha256 of cookie), `last_seen_at` (idle timeout), `expires_at` |
-| `login_attempts` | Rate limiting | username, ip, success |
+| `login_attempts` | Login rate limiting | username, ip, success. Locked = 5 failures for username+IP or 20 for the IP in 15 min (D-023) |
+| `rate_limit_events` | Other rate limits (D-023) | `bucket` (`webhook:<clientId>`, `webhook-fail:<ip>`, `upload:<userId>`), `created_at`; rows > 2 days old deleted by the daily job |
 | `rate_cards` | One per client | image/video/lead/revision rates, `setup_fee`, `free_revisions`, `max_video_seconds`, `auto_sanction_limit` |
 | `work_items` | Billable units of work | `number` (human id), `type`, `qty`, `rate`, `amount`, `status`, `admin_/client_approved_at/_by`, `sanctioned_at`, `delivered_at`, `accepted_at`, `auto_accepted`, `revision_count`, `parent_id` (paid revision → creative), `invoice_id` |
 | `attachments` | Brief / deliverable files or links | `kind`, `storage_key` or `url` |
@@ -40,8 +41,11 @@ PostgreSQL. Schema source of truth: `src/db/schema.ts`. Migrations: `drizzle/` (
 | Migration | Date | Change |
 | --- | --- | --- |
 | `0000_init` | 25 Nov 2026 | Initial schema (16 tables) |
+| `0001_documents_upload_and_client_doc_types` | 26 Nov 2026 | Uploaded documents, per-client document types |
+| `0002_security_hardening` | 3 Dec 2026 | `rate_limit_events`; webhook key columns on `clients`; TOTP columns on `users` (D-023) |
 
 ## Migrations
 
 - `0000_init.sql` — initial schema (25 Nov 2026).
 - `0001_documents_upload_and_client_doc_types.sql` — 26 Nov 2026: `clients.doc_types`, `documents.format/file_key/file_name/file_mime`. Additive, no data changes; applied automatically by `vercel-build`.
+- `0002_security_hardening.sql` — 3 Dec 2026: new table `rate_limit_events` (+ index on bucket, created_at); `clients.lead_webhook_key_hash`, `clients.lead_webhook_key_created_at`; `users.totp_secret`, `users.totp_enabled_at`, `users.totp_last_step`, `users.totp_recovery_hashes` (`text[]`, default empty). Additive, no data changes; applied automatically by `vercel-build` on the next deploy. Every existing client starts with the webhook off; every existing admin is asked to set up two-step sign-in at the next sign-in.

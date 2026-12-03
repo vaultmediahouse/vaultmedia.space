@@ -13,6 +13,7 @@ import { audit } from "@/lib/audit";
 import { formatINR, rupeesToPaise } from "@/lib/money";
 import type { DocType } from "@/db/schema";
 import * as docs from "@/server/documents";
+import { consumeUpload } from "@/server/rate-limit";
 
 const TYPES: DocType[] = ["contract", "sow", "nda", "dpa", "deposit", "other"];
 
@@ -96,14 +97,19 @@ export async function acceptDocumentAction(_: ActionState, fd: FormData): Promis
   const id = str(fd, "id");
   let signedKey: string | null = null;
   const file = fd.get("signedPdf");
+  const typedName = str(fd, "typedName");
+  const agreed = fd.get("agree") === "on";
   try {
     if (file instanceof File && file.size > 0) {
       if (file.type !== "application/pdf") return fail("The signed copy must be a PDF.");
+      // Check permission and the form first; only then store the file (D-023).
+      await docs.assertCanAccept(user, id, { typedName, agreed });
+      await consumeUpload(user.id);
       signedKey = (await putFile(file)).key;
     }
     await docs.acceptDocument(user, id, {
-      typedName: str(fd, "typedName"),
-      agreed: fd.get("agree") === "on",
+      typedName,
+      agreed,
       ip: await clientIp(),
       signedStorageKey: signedKey,
     });

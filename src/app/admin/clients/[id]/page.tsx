@@ -10,6 +10,7 @@ import { Badge, Card, Empty, Field, Input, LinkButton, PageHeader, Table, Td, Th
 import {
   createClientUserAction,
   resetCredentialsAction,
+  rotateWebhookKeyAction,
   setClientActiveAction,
   setUserActiveAction,
   updateClientAction,
@@ -21,7 +22,6 @@ import { getRateCard } from "@/server/rate-cards";
 import { latestDocuments, requiredDocsStatus } from "@/server/documents";
 import { DOC_STATE_LABEL } from "@/lib/templates";
 import { openWeekPayable } from "@/server/queries";
-import { sign } from "@/lib/crypto";
 import { CopyButton } from "@/components/copy-button";
 import { appUrl } from "@/lib/app-url";
 
@@ -43,7 +43,7 @@ export default async function ClientDetail({ params }: { params: Promise<{ id: s
   const outstanding = invoices.filter((i) => i.status === "sent" || i.status === "payment_submitted").reduce((s, i) => s + i.total, 0);
   const done = checklist.filter((c) => c.state === "accepted").length;
   const today = istDate(new Date());
-  const webhookUrl = `${appUrl()}/api/leads/webhook/${id}?token=${sign(`lead-webhook:${id}`)}`;
+  const webhookUrl = `${appUrl()}/api/leads/webhook/${id}`;
   const [activeItems] = await Promise.all([
     db.$count(schema.workItems, and(eq(schema.workItems.clientId, id), inArray(schema.workItems.status, ["proposed", "sanctioned", "in_progress", "delivered", "revision_requested"]))),
   ]);
@@ -174,11 +174,28 @@ export default async function ClientDetail({ params }: { params: Promise<{ id: s
         </Card>
 
         <Card title="Lead webhook (optional)" className="xl:col-span-2">
-          <p className="mb-2 text-sm text-muted">Send leads straight into the portal from Zapier / Make / Pabbly or a Meta Lead Ads integration: POST JSON <code className="text-xs">{`{ "name", "phone", "answers": { "question": "answer" } }`}</code> to this URL. Keep it private.</p>
-          <div className="flex flex-wrap items-center gap-2">
+          <p className="mb-2 text-sm text-muted">
+            Send leads straight into the portal from Zapier / Make / Pabbly or a Meta Lead Ads integration: POST JSON{" "}
+            <code className="text-xs">{`{ "name", "phone", "answers": { "question": "answer" } }`}</code> (or a list of up to 50) to the URL
+            below, with the client’s key in the <code className="text-xs">X-Webhook-Key</code> header. Leads are billable: keep the key private.
+          </p>
+          <div className="mb-3 flex flex-wrap items-center gap-2">
             <code className="break-all rounded bg-slate-50 px-2 py-1 text-xs">{webhookUrl}</code>
             <CopyButton text={webhookUrl} />
           </div>
+          <p className="mb-2 text-sm">
+            {client.leadWebhookKeyCreatedAt
+              ? `Key active since ${formatISTDateTime(client.leadWebhookKeyCreatedAt)} IST. The key itself is not shown again; make a new one if it is lost or may have leaked.`
+              : "No key yet: the webhook is off for this client."}
+          </p>
+          <ActionForm action={rotateWebhookKeyAction} hidden={{ clientId: id }} confirm="Make a new key? Any existing key stops working at once, so update the form tool straight after." className="flex flex-wrap gap-2">
+            <SubmitButton variant="secondary">{client.leadWebhookKeyCreatedAt ? "Replace key" : "Create key"}</SubmitButton>
+          </ActionForm>
+          {client.leadWebhookKeyCreatedAt && (
+            <ActionForm action={rotateWebhookKeyAction} hidden={{ clientId: id, op: "off" }} confirm="Turn the webhook off? Calls with the current key will be refused." className="mt-2">
+              <SubmitButton variant="ghost">Turn webhook off</SubmitButton>
+            </ActionForm>
+          )}
         </Card>
 
         <Card title="Client details" className="xl:col-span-2">

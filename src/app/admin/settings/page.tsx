@@ -9,11 +9,13 @@ import { DOC_TYPE_LABEL, REQUIRED_DOCS } from "@/lib/templates";
 import { requireAdmin } from "@/lib/auth";
 import { paiseToRupeesInput } from "@/lib/money";
 import { getSettings } from "@/lib/settings";
+import { formatISTDateTime } from "@/lib/week";
+import { regenerateRecoveryCodesAction } from "@/actions/auth";
 
 export const metadata: Metadata = { title: "Settings" };
 
 export default async function SettingsPage() {
-  await requireAdmin();
+  const admin = await requireAdmin();
   const s = await getSettings();
   const r = s.defaultRates;
   const clients = await db.select().from(schema.clients).orderBy(asc(schema.clients.company));
@@ -96,6 +98,17 @@ export default async function SettingsPage() {
             <SubmitButton>Save documents per client</SubmitButton>
           </ActionForm>
         )}
+      </Card>
+
+      <Card title="Two-step sign-in (your account)" className="mt-8 max-w-5xl">
+        <p className="mb-3 text-sm text-muted">
+          On since {formatISTDateTime(admin.totpEnabledAt)} IST. Recovery codes left: {admin.totpRecoveryHashes.length} of 8.
+          Lost the phone and all codes? See RUNBOOK → “Admin lost the authenticator”.
+        </p>
+        <ActionForm action={regenerateRecoveryCodesAction} resetOnSuccess className="flex max-w-md flex-wrap items-start gap-2" confirm="Make new recovery codes? The old ones stop working.">
+          <Input name="code" inputMode="numeric" autoComplete="one-time-code" placeholder="Current 6-digit code" required className="w-48" />
+          <SubmitButton variant="secondary">Make new recovery codes</SubmitButton>
+        </ActionForm>
       </Card>
     </>
   );

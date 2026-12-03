@@ -236,18 +236,27 @@ async function expireIfNeeded(doc: Document) {
   }
 }
 
-/** Client e-acceptance: checkbox + typed name; records timestamp and IP, then locks the doc. */
-export async function acceptDocument(
-  user: User,
-  id: string,
-  input: { typedName: string; agreed: boolean; ip: string; signedStorageKey?: string | null },
-) {
+/**
+ * Every check acceptDocument makes before writing, without writing. The accept action calls
+ * this BEFORE storing an optional signed PDF, so a refused acceptance stores nothing (D-023).
+ */
+export async function assertCanAccept(user: User, id: string, input: { typedName: string; agreed: boolean }) {
   if (user.role !== "client") throw new Error("Only the client can accept a document.");
   const doc = loadFor(user, await db.query.documents.findFirst({ where: eq(schema.documents.id, id) }));
   await expireIfNeeded(doc);
   if (!["sent", "viewed"].includes(doc.status)) throw new Error(`This document is ${doc.status} and cannot be accepted.`);
   if (!input.agreed) throw new Error("Tick the box to confirm you agree.");
   if (input.typedName.trim().length < 3) throw new Error("Type your full name to sign.");
+  return doc;
+}
+
+/** Client e-acceptance: checkbox + typed name; records timestamp and IP, then locks the doc. */
+export async function acceptDocument(
+  user: User,
+  id: string,
+  input: { typedName: string; agreed: boolean; ip: string; signedStorageKey?: string | null },
+) {
+  const doc = await assertCanAccept(user, id, input);
   const now = new Date();
   const [updated] = await db
     .update(schema.documents)

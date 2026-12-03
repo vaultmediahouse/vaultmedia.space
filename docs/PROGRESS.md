@@ -1,6 +1,6 @@
 # Progress — what is built, what is not
 
-Last updated: 26 Nov 2026. Status of every PRD section ([PRD.md](PRD.md)). Legend: ✅ built and tested · 🟡 partly built · ⬜ not built.
+Last updated: 3 Dec 2026. Status of every PRD section ([PRD.md](PRD.md)). Legend: ✅ built and tested · 🟡 partly built · ⬜ not built.
 
 ## Summary
 
@@ -30,7 +30,7 @@ Phase 1 (MVP) is complete, plus most of Phase 2. **Live since 26 Nov 2026 at htt
 | 5 | Admin dashboard: home, clients, work (table + kanban + filters + bulk), leads, billing, documents, settings | ✅ | |
 | 6 | Client dashboard: home, my work, my leads, billing, documents | ✅ | |
 | 7 | Document Manager: templates with variables, editor + preview, PDF, send, share link, statuses, e-acceptance, versions, required-docs checklist, block-work rule | ✅ | Editor is Markdown with live preview, not WYSIWYG (D-006), or upload your own PDF/Word file (D-021). Documents per client in Settings; unsent documents hidden from clients (D-022). Templates need a lawyer's review before real use. |
-| 7A | Credentials: no signup, temp password (generated, or chosen by Admin — D-016), forced change, bcrypt, reset/deactivate, rate limit, idle timeout | ✅ | Magic link / Telegram login: ⬜ (optional later). |
+| 7A | Credentials: no signup, temp password (generated, or chosen by Admin — D-016), forced change, bcrypt, reset/deactivate, rate limit, idle timeout | ✅ | 0.4.1: admin two-step sign-in (TOTP + recovery codes) required; lockout per username+IP (D-023). Client two-step sign-in: ⬜. Staff roles / second admin: ⬜. Magic link / Telegram login: ⬜ (optional later). |
 | 8 | Notifications: in-app + email; WhatsApp/Telegram copy-and-send | ✅ | Email needs `RESEND_API_KEY`; otherwise logged to the server console. Telegram bot: ⬜ (v2). |
 | 9 | Data model | ✅ | See [DATABASE.md](DATABASE.md) for additions beyond the PRD. |
 | 10 | Key screens | ✅ | |
@@ -55,6 +55,16 @@ Phase 1 (MVP) is complete, plus most of Phase 2. **Live since 26 Nov 2026 at htt
 - `/api/cron/daily`: 401 without the secret; `ok: true` with it.
 - Vercel build logs for the failed deployment were **not read** (CLI token invalid on this Mac); the fix is based on reproducing the build locally. Confirm on the next deploy.
 
+## Verified on 3 Dec 2026 (v0.4.1, security fixes, D-023) — not deployed
+
+- Each of the 7 review findings confirmed in the code first. XSS reproduced before the fix: `[<img src=x onerror=alert(1)>](https://a.com)` rendered a live `<img onerror>`; after the fix it renders as text.
+- `npm run typecheck`, `npm run lint` clean; `next build` clean (new routes `/login/verify`, `/setup-2fa`).
+- Tests with `TEST_DATABASE_URL`: 121 total; the final full run passed 121/121. One earlier full run failed 1 test, the **pre-existing** "delivery requires a deliverable…" integration test, which then passed 4/4 alone: a timing flake (the re-delivery check compares a millisecond JS `deliveredAt` with Postgres's microsecond `created_at`). Not caused by 0.4.1; listed in Known gaps.
+- New tests: `tests/security.test.ts` (53: 15 XSS payloads, template escaping, redirect cases, TLS config, RFC 6238 vectors, replay, encryption, recovery codes) and `tests/security-integration.test.ts` (16: lockout, full 2FA setup/sign-in/replay/recovery, upload checks + limit, webhook key/header/URL refusal/batch size/rate limits/pruning).
+- `scripts/reset-admin-2fa.ts` run against the local test DB: two-step sign-in cleared.
+- **Not verified in a browser**: the new screens (`/setup-2fa` QR + confirm, `/login/verify`, Settings recovery codes, client-page webhook key card). The server logic behind them is covered by the integration tests. Check by hand locally before or right after deploying.
+- Production DB TLS: pg 8.23 already verified Neon's certificate in practice (URL `sslmode=require` overrides the old `rejectUnauthorized: false`), so the explicit `verify-full` changes no live behaviour today; it protects against the pg 9 change.
+
 ## Verified on 26 Nov 2026 (v0.4.0)
 
 - Browser, local: Settings → Documents per client (untick DPA + Deposit) → Documents page shows n/a, progress 1/3 and "Still to send" (Contract, SOW) with Create links; Create → upload form preselects client and type; uploaded a PDF → shown inline on the admin page; sent; client portal checklist shows only sent/accepted documents (unsent SOW hidden); client sees the PDF inline (Viewed), accepts with typed name (locked, "Signed by Demo Staff"); client work list shows the Delivered column.
@@ -72,3 +82,6 @@ Phase 1 (MVP) is complete, plus most of Phase 2. **Live since 26 Nov 2026 at htt
 2. Database backups: Neon free plan keeps a short point-in-time restore window; consider a paid plan or a scheduled `pg_dump` before real billing data accumulates.
 3. Legal templates are drafts, not legal advice.
 4. No automated browser (E2E) tests yet.
+5. Flaky test "delivery requires a deliverable…": the re-delivery rule compares `work_items.delivered_at` (set from JS, millisecond precision) with `attachments.created_at` (Postgres `now()`, microseconds), so a deliverable added in the same millisecond as a delivery can count as "new". Fix: set both times from the same clock (e.g. `delivered_at = now()` in SQL) or compare at millisecond precision. Found 3 Dec 2026, not fixed (outside the security change).
+6. Security review item 8 (info) still open: void invoices are still downloadable by the client; no Content-Security-Policy header (D-023).
+7. `npm audit` (3 Dec 2026): 9 warnings, all in existing packages (`@vercel/blob` → `@vercel/oidc`/`@vercel/cli-config`, `drizzle-kit` → `@esbuild-kit`, `cross-spawn`); none from `qrcode`. Not reviewed in detail.

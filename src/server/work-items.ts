@@ -367,13 +367,22 @@ export async function addComment(user: User, id: string, text: string) {
   await notifyOther(user, item, "comment", `New comment on ${item.title}`);
 }
 
+/**
+ * Permission check for adding an attachment, without adding it. Actions call this BEFORE
+ * storing an uploaded file, so a user who may not attach never gets bytes into storage (D-023).
+ */
+export async function assertCanAttach(user: User, id: string, kind: "brief" | "deliverable") {
+  const item = await load(user, id);
+  if (kind === "deliverable" && user.role !== "admin") throw new wf.WorkflowError("Only Admin uploads deliverables.");
+  return item;
+}
+
 export async function addAttachment(
   user: User,
   id: string,
   att: { kind: "brief" | "deliverable"; storageKey?: string; url?: string; fileName?: string; mimeType?: string; sizeBytes?: number },
 ) {
-  const item = await load(user, id);
-  if (att.kind === "deliverable" && user.role !== "admin") throw new wf.WorkflowError("Only Admin uploads deliverables.");
+  const item = await assertCanAttach(user, id, att.kind);
   await db.insert(schema.attachments).values({
     clientId: item.clientId,
     workItemId: id,

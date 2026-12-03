@@ -1,6 +1,7 @@
 import { runAutoAccept } from "@/server/work-items";
 import { runPaymentReminders, runWeeklyInvoices } from "@/server/billing";
 import { runLeadRetention } from "@/server/leads";
+import { pruneRateLimitEvents } from "@/server/rate-limit";
 
 /**
  * Daily job (schedule it for ~09:00 IST = 03:30 UTC). Safe to run more than once:
@@ -22,5 +23,6 @@ export async function GET(req: Request) {
   const istWeekday = new Date(now.getTime() + 330 * 60_000).getUTCDay(); // 4 = Thursday
   const reminders = istWeekday === 4 ? await runPaymentReminders(now) : 0;
   const leadsErased = await runLeadRetention(now);
-  return Response.json({ ok: true, autoAccepted, week: week.weekStart, invoicesCreated: created.map((i) => i.number), reminders, leadsErased });
+  const rateLimitRowsPruned = await pruneRateLimitEvents(now);
+  return Response.json({ ok: true, autoAccepted, week: week.weekStart, invoicesCreated: created.map((i) => i.number), reminders, leadsErased, rateLimitRowsPruned });
 }

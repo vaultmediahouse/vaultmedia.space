@@ -7,6 +7,7 @@ import { fail, int, ok, str, type ActionState } from "@/lib/action";
 import { rupeesToPaise } from "@/lib/money";
 import { WorkflowError } from "@/lib/workflow";
 import { putFile } from "@/lib/storage";
+import { consumeUpload } from "@/server/rate-limit";
 import type { WorkItemStatus, WorkItemType } from "@/db/schema";
 import * as svc from "@/server/work-items";
 
@@ -56,6 +57,8 @@ export async function createWorkItemAction(_: ActionState, fd: FormData): Promis
   const brief = fd.get("briefFile");
   if (brief instanceof File && brief.size > 0) {
     try {
+      // The item was just created by this user (access checked); still count the upload.
+      await consumeUpload(user.id);
       const stored = await putFile(brief);
       await svc.addAttachment(user, item.id, { kind: "brief", storageKey: stored.key, fileName: brief.name, mimeType: brief.type, sizeBytes: stored.size });
     } catch (e) {
@@ -113,6 +116,9 @@ export async function workItemAction(_: ActionState, fd: FormData): Promise<Acti
       const url = str(fd, "url").trim();
       return run(async () => {
         if (file instanceof File && file.size > 0) {
+          // Permission first, then the upload limit, then storage (D-023).
+          await svc.assertCanAttach(user, id, kind);
+          await consumeUpload(user.id);
           const stored = await putFile(file);
           await svc.addAttachment(user, id, { kind, storageKey: stored.key, fileName: file.name, mimeType: file.type, sizeBytes: stored.size });
         } else if (url) {

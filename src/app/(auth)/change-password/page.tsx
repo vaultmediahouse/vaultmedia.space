@@ -6,7 +6,7 @@ import { ChangePasswordForm } from "./form";
 export const metadata: Metadata = { title: "Change password" };
 
 export default async function ChangePasswordPage() {
-  const user = await requireUser({ allowTempPassword: true });
+  const user = await requireUser({ allowTempPassword: true, allowNo2fa: true });
   return (
     <>
       <h1 className="mb-1 text-lg font-semibold">{user.mustChangePassword ? "Set your own password" : "Change password"}</h1>

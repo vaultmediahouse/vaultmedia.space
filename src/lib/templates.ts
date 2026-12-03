@@ -56,10 +56,22 @@ export const TEMPLATE_VARIABLES: { key: string; label: string }[] = [
   { key: "deposit_amount", label: "Deposit amount" },
 ];
 
-/** Replace {{var}} with values; unknown variables are left visible so they get noticed. */
+/**
+ * Make a value show literally in Markdown: backslash-escape every character that could start
+ * formatting, a link, an image or HTML. Values such as the client's company name can come from
+ * outside (e.g. a Maxx enquiry), so they must never become markup (D-023). Line breaks are kept.
+ */
+export function escapeMarkdown(value: string): string {
+  return value.replace(/[\\`*_{}[\]()<>#+!|~&"']/g, (c) => `\\${c}`);
+}
+
+/**
+ * Replace {{var}} with values; unknown variables are left visible so they get noticed.
+ * Values are inserted as literal text (escapeMarkdown), never as Markdown or HTML.
+ */
 export function renderTemplate(body: string, vars: Record<string, string>): string {
   return body.replace(/\{\{\s*([a-z_]+)\s*\}\}/g, (m, k: string) =>
-    vars[k] !== undefined && vars[k] !== "" ? vars[k] : m,
+    vars[k] !== undefined && vars[k] !== "" ? escapeMarkdown(vars[k]) : m,
   );
 }
 

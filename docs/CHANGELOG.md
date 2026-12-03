@@ -1,5 +1,20 @@
 # Changelog
 
+## 0.4.1 — 3 Dec 2026
+Security fixes from the 29 Nov 2026 review, before the first Prospectzy Maxx client gets a login (D-023).
+- **Fixed: script injection in documents (High).** Link text and attribute quotes are now escaped; template values such as the client's name are inserted as plain text.
+- **Admin two-step sign-in, required.** After the password, admins type a 6-digit code from an authenticator app. At the next sign-in each admin is taken to "Two-step sign-in" to scan a QR code, confirm a code and save 8 one-time recovery codes. Settings → "Two-step sign-in" makes new recovery codes. Lost phone and codes: `scripts/reset-admin-2fa.ts` (RUNBOOK).
+- **Lead webhook: per-client key in a header.** Client page → Lead webhook → "Create key" (shown once). Send it as `X-Webhook-Key`. **Old webhook URLs with `?token=` stop working.** Max 50 leads per call (bigger batches are refused, not cut), 30 calls a minute and 1,000 leads a day per client.
+- **Fixed: open redirect after sign-in** (`next=/\evil.example`).
+- **Database certificate always verified** (`sslmode=verify-full`), also for migrations.
+- **Uploads**: permission is checked before a file is stored; 30 uploads per 10 minutes per user.
+- **Login lockout** now counts per username + IP (and 20 per IP), so nobody can lock a client out from elsewhere.
+- PDF/CSV downloads now also require the temporary password to be changed first.
+- Daily job also deletes rate-limit rows older than 2 days (`rateLimitRowsPruned` in its response).
+- Migration `0002_security_hardening` (additive): `rate_limit_events` table; `clients.lead_webhook_key_hash/_created_at`; `users.totp_secret/_enabled_at/_last_step/_recovery_hashes`.
+- New dependency: `qrcode` (MIT) for the setup QR code.
+- Tests: 121 (53 new unit + 16 new integration).
+
 ## 0.4.0 — 26 Nov 2026
 Documents you control, per-client document lists, deadlines in step on both portals.
 - **Upload your own documents** (PDF or Word, ≤ 4 MB) instead of writing in the Markdown editor: Documents → New document → "Upload your own document". Any text document can also be switched to an uploaded file ("Use my own file instead"), and an uploaded one can be replaced. Same versioning: editing or replacing a signed document creates a new version; the signed one stays locked. PDFs show inline on both portals; Word files download (D-021).

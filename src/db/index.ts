@@ -1,7 +1,7 @@
 import { drizzle, type NodePgDatabase } from "drizzle-orm/node-postgres";
 import { Pool } from "pg";
 import * as schema from "./schema";
-import { MISSING_DB_MESSAGE, resolveDatabaseUrl } from "./url";
+import { MISSING_DB_MESSAGE, poolConnection, resolveDatabaseUrl } from "./url";
 
 type Database = NodePgDatabase<typeof schema> & { $client: Pool };
 
@@ -10,11 +10,8 @@ const globalForDb = globalThis as unknown as { __vaultDb?: Database };
 function makeDb(): Database {
   const url = resolveDatabaseUrl();
   if (!url) throw new Error(MISSING_DB_MESSAGE);
-  const pool = new Pool({
-    connectionString: url,
-    max: Number(process.env.DB_POOL_MAX ?? 5),
-    ssl: url.includes("sslmode=require") ? { rejectUnauthorized: false } : undefined,
-  });
+  // TLS: certificate and host name are always verified when the URL asks for TLS (D-023).
+  const pool = new Pool({ ...poolConnection(url), max: Number(process.env.DB_POOL_MAX ?? 5) });
   return drizzle(pool, { schema });
 }
 

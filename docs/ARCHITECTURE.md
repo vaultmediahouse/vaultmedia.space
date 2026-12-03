@@ -31,19 +31,22 @@ Browser ──► Next.js (src/proxy.ts: cookie check only)
 
 ## Security model
 
-- Auth: `src/lib/auth.ts` (bcrypt cost 12, server-side sessions, 7-day absolute + configurable idle timeout, 5 failed logins / 15 min per username or IP, all sessions revoked on password change or reset).
-- Isolation: client users can only load rows with their `client_id`; services re-check on every mutation.
+- Auth: `src/lib/auth.ts` (bcrypt cost 12, server-side sessions, 7-day absolute + configurable idle timeout, all sessions revoked on password change or reset). Lockout: 5 failed logins per username+IP or 20 per IP in 15 min (D-023).
+- Sign-in steps: password → (if on) 6-digit TOTP code or recovery code (`/login/verify`, 5-minute signed `vmh_mfa` cookie) → session → forced password change if temporary → **admins: two-step setup** (`/setup-2fa`) if not on yet. `getSessionUser()` is the raw session; `getCurrentUser()`/`requireUser()` refuse sessions that still owe a step. TOTP in `src/lib/totp.ts`, setup/check in `src/server/two-factor.ts`, secrets encrypted with `seal()` in `src/lib/crypto.ts` (D-023).
+- Post-login redirect only to same-site paths (`src/lib/safe-redirect.ts`).
+- Isolation: client users can only load rows with their `client_id`; services re-check on every mutation. Uploads: the permission check (`assertCanAttach` / `assertCanAccept`) and the upload limit run before the file is stored.
 - Files: served only via HMAC-signed links that expire after 1 hour (`/api/files/[key]`).
-- Documents render Markdown with raw HTML escaped and unsafe link schemes removed (`src/lib/markdown.ts`).
+- Documents render Markdown with all raw HTML, link text and attribute values escaped and only http(s)/mailto/tel/same-site links (`src/lib/markdown.ts`); template variables are inserted as literal text (`escapeMarkdown`, `src/lib/templates.ts`).
 - CSV export guards against spreadsheet formula injection (`src/lib/csv.ts`).
 - Security headers in `next.config.ts` (no framing, nosniff, referrer policy).
-- Cron and webhook endpoints require secrets (`CRON_SECRET`; per-client HMAC token for webhooks).
+- Cron endpoint requires `CRON_SECRET`. Lead webhook requires the client's own random key in the `X-Webhook-Key` header (sha256 stored, rotatable) and is rate limited (`src/server/rate-limit.ts`, table `rate_limit_events`).
+- Database: TLS certificate and host name always verified (`poolConnection()` in `src/db/url.ts`).
 
 ## Directory map
 
 | Path | What |
 | --- | --- |
-| `src/app/(auth)` | Login, forced password change |
+| `src/app/(auth)` | Login, code step (`login/verify`), forced password change, admin two-step setup (`setup-2fa`) |
 | `src/app/admin` | Admin screens |
 | `src/app/portal` | Client screens |
 | `src/app/api` | Files, PDFs, CSV export, cron, lead webhook |

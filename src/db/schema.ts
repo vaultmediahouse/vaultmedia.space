@@ -12,6 +12,7 @@ import {
   pgTable,
   text,
   integer,
+  bigint,
   boolean,
   timestamp,
   jsonb,
@@ -104,6 +105,12 @@ export const clients = pgTable("clients", {
   requireDocsBeforeWork: boolean("require_docs_before_work").notNull().default(false),
   /** Which document types apply to this client (Settings → Documents per client). Drives the checklist. */
   docTypes: docTypeEnum("doc_types").array().notNull().default(["contract", "sow", "nda", "dpa", "deposit"]),
+  /**
+   * Lead webhook key (D-023): sha256 of the per-client secret sent in the X-Webhook-Key header.
+   * The key itself is shown once when created and never stored. Null = webhook off.
+   */
+  leadWebhookKeyHash: text("lead_webhook_key_hash"),
+  leadWebhookKeyCreatedAt: ts("lead_webhook_key_created_at"),
   createdAt: createdAt(),
 });
 
@@ -120,6 +127,16 @@ export const users = pgTable(
     clientId: uuid("client_id").references(() => clients.id),
     active: boolean("active").notNull().default(true),
     lastLogin: ts("last_login"),
+    /**
+     * Two-step sign-in (TOTP, D-023). `totp_secret` is encrypted with a key derived from
+     * APP_SECRET (src/lib/crypto.ts seal/open). Set but `totp_enabled_at` null = setup started,
+     * not confirmed. `totp_last_step` blocks reusing a code. Recovery codes are stored as sha256.
+     * Required for admins; not offered to client logins yet.
+     */
+    totpSecret: text("totp_secret"),
+    totpEnabledAt: ts("totp_enabled_at"),
+    totpLastStep: bigint("totp_last_step", { mode: "number" }),
+    totpRecoveryHashes: text("totp_recovery_hashes").array().notNull().default([]),
     createdAt: createdAt(),
   },
   (t) => [uniqueIndex("users_username_uq").on(t.username)],
@@ -153,6 +170,20 @@ export const loginAttempts = pgTable(
     createdAt: createdAt(),
   },
   (t) => [index("login_attempts_user_idx").on(t.username, t.createdAt)],
+);
+
+/**
+ * Generic rate-limit log (D-023): one row per counted event, keyed by a bucket such as
+ * `webhook:<clientId>` or `upload:<userId>`. Rows older than two days are deleted by the daily job.
+ */
+export const rateLimitEvents = pgTable(
+  "rate_limit_events",
+  {
+    id: id(),
+    bucket: text("bucket").notNull(),
+    createdAt: createdAt(),
+  },
+  (t) => [index("rate_limit_events_bucket_idx").on(t.bucket, t.createdAt)],
 );
 
 // ---------------------------------------------------------------------------

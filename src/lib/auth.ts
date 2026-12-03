@@ -6,7 +6,7 @@ import bcrypt from "bcryptjs";
 import { and, eq, gt, sql } from "drizzle-orm";
 import { db, schema } from "@/db";
 import type { User } from "@/db/schema";
-import { randomToken, sha256 } from "./crypto";
+import { randomToken, sha256, sign, verify } from "./crypto";
 import { getSettings } from "./settings";
 
 /**
@@ -15,12 +15,18 @@ import { getSettings } from "./settings";
  * - Passwords hashed with bcrypt (cost 12).
  * - Cookie holds a random token; only its sha256 is stored, so a DB leak cannot hijack sessions.
  * - Sessions expire after inactivity (settings.sessionIdleMinutes) and after 7 days absolute.
- * - Login rate limit: 5 failed attempts per username or IP in 15 minutes.
+ * - Login rate limit (D-023): 5 failed attempts for the same username FROM THE SAME IP, or 20
+ *   failed attempts from one IP across all usernames, in 15 minutes. Before 0.4.1 any 5 failures
+ *   for a username from anywhere locked it, so a stranger could lock a client out at will.
+ *   On Vercel the IP comes from x-forwarded-for, which Vercel sets itself (clients cannot spoof it).
+ * - Admins must use two-step sign-in (TOTP). An admin session without it can only reach
+ *   /setup-2fa (and /change-password); getCurrentUser() treats it as signed out.
  */
 
 export const SESSION_COOKIE = "vmh_session";
 const ABSOLUTE_SESSION_DAYS = 7;
-const MAX_FAILED = 5;
+export const MAX_FAILED_PER_PAIR = 5;
+export const MAX_FAILED_PER_IP = 20;
 const FAIL_WINDOW_MIN = 15;
 
 export async function hashPassword(pw: string) {
@@ -40,16 +46,19 @@ export function passwordProblems(pw: string): string | null {
 export async function isRateLimited(username: string, ip: string): Promise<boolean> {
   const since = new Date(Date.now() - FAIL_WINDOW_MIN * 60_000);
   const [row] = await db
-    .select({ n: sql<number>`count(*)::int` })
+    .select({
+      pair: sql<number>`count(*) filter (where ${schema.loginAttempts.username} = ${username})::int`,
+      ip: sql<number>`count(*)::int`,
+    })
     .from(schema.loginAttempts)
     .where(
       and(
         eq(schema.loginAttempts.success, false),
         gt(schema.loginAttempts.createdAt, since),
-        sql`(${schema.loginAttempts.username} = ${username} or ${schema.loginAttempts.ip} = ${ip})`,
+        eq(schema.loginAttempts.ip, ip),
       ),
     );
-  return (row?.n ?? 0) >= MAX_FAILED;
+  return (row?.pair ?? 0) >= MAX_FAILED_PER_PAIR || (row?.ip ?? 0) >= MAX_FAILED_PER_IP;
 }
 
 export async function recordAttempt(username: string, ip: string, success: boolean) {
@@ -89,8 +98,17 @@ export async function destroyAllSessionsFor(userId: string) {
   await db.delete(schema.sessions).where(eq(schema.sessions.userId, userId));
 }
 
-/** Current user, or null. Cached per request. Touches lastSeenAt for idle-timeout tracking. */
-export const getCurrentUser = cache(async (): Promise<User | null> => {
+/** True for an admin who has not finished two-step sign-in setup (they may only set it up). */
+export function needsTwoFactorSetup(user: Pick<User, "role" | "totpEnabledAt">): boolean {
+  return user.role === "admin" && !user.totpEnabledAt;
+}
+
+/**
+ * The user this session belongs to, or null, WITHOUT the two-step and temp-password gates.
+ * Only for the pages that let such a user finish those steps (/, /login, /change-password,
+ * /setup-2fa). Everything else uses getCurrentUser / requireUser.
+ */
+export const getSessionUser = cache(async (): Promise<User | null> => {
   const jar = await cookies();
   const token = jar.get(SESSION_COOKIE)?.value;
   if (!token) return null;
@@ -126,12 +144,79 @@ export const getCurrentUser = cache(async (): Promise<User | null> => {
   return hit.user;
 });
 
-/** For pages: redirect to login if signed out, to password change if a temp password is in use. */
-export async function requireUser(opts: { allowTempPassword?: boolean } = {}): Promise<User> {
-  const user = await getCurrentUser();
+/**
+ * Current fully signed-in user, or null. Cached per request. Null also for a session that still
+ * has a temporary password or (admins) no two-step sign-in, so API routes can't be used before
+ * those steps are done (D-023).
+ */
+export const getCurrentUser = cache(async (): Promise<User | null> => {
+  const user = await getSessionUser();
+  if (!user || user.mustChangePassword || needsTwoFactorSetup(user)) return null;
+  return user;
+});
+
+/** Where a signed-in user should go first. */
+export function homeFor(user: User): string {
+  if (user.mustChangePassword) return "/change-password";
+  if (needsTwoFactorSetup(user)) return "/setup-2fa";
+  return user.role === "admin" ? "/admin" : "/portal";
+}
+
+/**
+ * For pages and actions: redirect to login if signed out, to password change if a temp password
+ * is in use, and (admins) to two-step setup if it is not on yet.
+ */
+export async function requireUser(opts: { allowTempPassword?: boolean; allowNo2fa?: boolean } = {}): Promise<User> {
+  const user = await getSessionUser();
   if (!user) redirect("/login");
   if (user.mustChangePassword && !opts.allowTempPassword) redirect("/change-password");
+  if (needsTwoFactorSetup(user) && !opts.allowNo2fa) redirect("/setup-2fa");
   return user;
+}
+
+// ---------------------------------------------------------------------------
+// Two-step sign-in: the short gap between "password correct" and "code correct"
+// ---------------------------------------------------------------------------
+
+export const MFA_COOKIE = "vmh_mfa";
+const MFA_MINUTES = 5;
+
+type MfaPending = { u: string; exp: number; next: string; pw: string };
+
+/** After a correct password for a TOTP user: remember who they are for 5 minutes (signed cookie). */
+export async function startMfa(user: User, next: string) {
+  const body: MfaPending = { u: user.id, exp: Date.now() + MFA_MINUTES * 60_000, next, pw: sha256(user.passwordHash).slice(0, 16) };
+  const payload = Buffer.from(JSON.stringify(body)).toString("base64url");
+  const jar = await cookies();
+  jar.set(MFA_COOKIE, `${payload}.${sign(`mfa:${payload}`)}`, {
+    httpOnly: true,
+    secure: process.env.NODE_ENV === "production",
+    sameSite: "lax",
+    path: "/",
+    maxAge: MFA_MINUTES * 60,
+  });
+}
+
+/** The pending user (still active, same password) or null if missing, tampered or expired. */
+export async function readMfa(): Promise<{ user: User; next: string } | null> {
+  const raw = (await cookies()).get(MFA_COOKIE)?.value;
+  if (!raw) return null;
+  const [payload, sig] = raw.split(".");
+  if (!payload || !sig || !verify(`mfa:${payload}`, sig)) return null;
+  let body: MfaPending;
+  try {
+    body = JSON.parse(Buffer.from(payload, "base64url").toString("utf8"));
+  } catch {
+    return null;
+  }
+  if (typeof body.exp !== "number" || body.exp < Date.now()) return null;
+  const user = await db.query.users.findFirst({ where: eq(schema.users.id, body.u) });
+  if (!user || !user.active || !user.totpEnabledAt || sha256(user.passwordHash).slice(0, 16) !== body.pw) return null;
+  return { user, next: typeof body.next === "string" ? body.next : "" };
+}
+
+export async function clearMfa() {
+  (await cookies()).delete(MFA_COOKIE);
 }
 
 export async function requireAdmin(): Promise<User> {
